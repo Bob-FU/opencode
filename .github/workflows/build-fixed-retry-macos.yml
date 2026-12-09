@@ -1,0 +1,69 @@
+name: build-fixed-retry-macos
+
+# Unofficial build of the fixed-retry-delay branch (session retry: fixed 1s, unlimited attempts).
+# Every run publishes a GitHub Release marked as latest, so
+# https://github.com/Bob-FU/opencode/releases/latest/download/opencode-darwin-arm64.tar.gz always points at the newest build.
+
+on:
+  push:
+    branches:
+      - fixed-retry-delay
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      OPENCODE_VERSION: "1.19.6-fixedretry.${{ github.run_number }}"
+      RELEASE_TAG: fixed-retry-v1.19.6-r${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Build darwin-arm64 binary
+        run: ./packages/opencode/script/build.ts --single
+
+      - name: Ad-hoc sign and check version
+        run: |
+          bin=packages/opencode/dist/opencode-darwin-arm64/bin/opencode
+          codesign --force --sign - "$bin"
+          out="$("$bin" --version)"
+          echo "$out"
+          case "$out" in
+            *"$OPENCODE_VERSION"*) ;;
+            *) echo "expected version $OPENCODE_VERSION in output"; exit 1 ;;
+          esac
+
+      - name: Package and checksum
+        run: |
+          COPYFILE_DISABLE=1 tar -czf opencode-darwin-arm64.tar.gz -C packages/opencode/dist/opencode-darwin-arm64/bin opencode
+          shasum -a 256 opencode-darwin-arm64.tar.gz > opencode-darwin-arm64.tar.gz.sha256
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opencode-darwin-arm64
+          path: |
+            opencode-darwin-arm64.tar.gz
+            opencode-darwin-arm64.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            opencode-darwin-arm64.tar.gz \
+            opencode-darwin-arm64.tar.gz.sha256 \
+            --target "$GITHUB_SHA" \
+            --latest \
+            --title "opencode $OPENCODE_VERSION (unofficial, fixed retry)" \
+            --notes "Unofficial build of v1.19.6 from branch fixed-retry-delay. Session retry is changed to a fixed 1 second wait with unlimited attempts; retry-after headers are ignored. Ad-hoc signed only. Commit: $GITHUB_SHA"
